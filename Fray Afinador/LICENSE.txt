@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Afinador de Guitarra JS</title>
+  <style>
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      background-color: #121212;
+      color: #ffffff;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      height: 100vh;
+      margin: 0;
+    }
+    .tuner-box {
+      background: #1e1e1e;
+      padding: 2.5rem;
+      border-radius: 16px;
+      text-align: center;
+      box-shadow: 0 10px 30px rgba(0,0,0,0.6);
+      width: 300px;
+    }
+    .note {
+      font-size: 5rem;
+      font-weight: bold;
+      margin: 0.5rem 0;
+      color: #4caf50;
+    }
+    .freq {
+      font-size: 1.2rem;
+      color: #888;
+      margin-bottom: 1.5rem;
+    }
+    .meter-container {
+      width: 100%;
+      height: 12px;
+      background: #333;
+      border-radius: 6px;
+      position: relative;
+      margin-bottom: 1rem;
+    }
+    .center-line {
+      position: absolute;
+      left: 50%;
+      top: -6px;
+      bottom: -6px;
+      width: 3px;
+      background: #fff;
+      transform: translateX(-50%);
+    }
+    .needle {
+      position: absolute;
+      top: -4px;
+      width: 20px;
+      height: 20px;
+      background: #ff5252;
+      border-radius: 50%;
+      left: 50%;
+      transform: translateX(-50%);
+      transition: left 0.08s ease-out, background-color 0.2s;
+    }
+    .status {
+      font-size: 1.1rem;
+      height: 24px;
+      font-weight: 500;
+    }
+    button {
+      margin-top: 1.5rem;
+      padding: 12px 24px;
+      font-size: 1rem;
+      font-weight: bold;
+      border: none;
+      border-radius: 8px;
+      background: #2196f3;
+      color: white;
+      cursor: pointer;
+    }
+    button:hover { background: #1976d2; }
+  </style>
+</head>
+<body>
+
+  <div class="tuner-box">
+    <div class="note" id="note">--</div>
+    <div class="freq" id="freq">0 Hz</div>
+    
+    <div class="meter-container">
+      <div class="center-line"></div>
+      <div class="needle" id="needle"></div>
+    </div>
+    
+    <div class="status" id="status">Presiona iniciar</div>
+    <button id="startBtn">Iniciar Micrófono</button>
+  </div>
+
+  <script>
+    const noteStrings = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+    let audioCtx = null;
+    let analyser = null;
+    let isRunning = false;
+
+    const noteEl = document.getElementById('note');
+    const freqEl = document.getElementById('freq');
+    const needleEl = document.getElementById('needle');
+    const statusEl = document.getElementById('status');
+    const startBtn = document.getElementById('startBtn');
+
+    startBtn.addEventListener('click', async () => {
+      if (isRunning) return;
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 2048;
+
+        const source = audioCtx.createMediaStreamSource(stream);
+        source.connect(analyser);
+
+        isRunning = true;
+        startBtn.style.display = 'none';
+        statusEl.textContent = "Toca una cuerda...";
+        updatePitch();
+      } catch (err) {
+        statusEl.textContent = "Error: Permite el acceso al micrófono";
+        console.error(err);
+      }
+    });
+
+    function updatePitch() {
+      const buffer = new Float32Array(analyser.fftSize);
+      analyser.getFloatTimeDomainData(buffer);
+      
+      const pitch = autoCorrelate(buffer, audioCtx.sampleRate);
+
+      if (pitch !== -1) {
+        const noteNum = 12 * (Math.log(pitch / 440) / Math.log(2)) + 69;
+        const roundedNote = Math.round(noteNum);
+        const noteName = noteStrings[roundedNote % 12];
+        const octave = Math.floor(roundedNote / 12) - 1;
+        
+        // Calcular desviación en cents (-50 a +50)
+        const expectedFreq = 440 * Math.pow(2, (roundedNote - 69) / 12);
+        const cents = Math.floor(1200 * Math.log2(pitch / expectedFreq));
+
+        noteEl.textContent = `${noteName}${octave}`;
+        freqEl.textContent = `${pitch.toFixed(1)} Hz`;
+
+        // Mover aguja (50% es el centro)
+        const clampedCents = Math.max(-50, Math.min(50, cents));
+        needleEl.style.left = `${50 + clampedCents}%`;
+
+        // Cambiar color si está afinado (margen de ±5 cents)
+        if (Math.abs(cents) <= 5) {
+          needleEl.style.backgroundColor = '#4caf50';
+          noteEl.style.color = '#4caf50';
+          statusEl.textContent = "¡Afinado!";
+        } else {
+          needleEl.style.backgroundColor = '#ff5252';
+          noteEl.style.color = '#ffffff';
+          statusEl.textContent = cents < 0 ? "Muy bajo (aprieta)" : "Muy alto (afloja)";
+        }
+      }
+      requestAnimationFrame(updatePitch);
+    }
+
+    // Algoritmo de autocorrelación para detectar la frecuencia fundamental
+    function autoCorrelate(buf, sampleRate) {
+      let SIZE = buf.length;
+      let rms = 0;
+
+      for (let i = 0; i < SIZE; i++) {
+        rms += buf[i] * buf[i];
+      }
+      rms = Math.sqrt(rms / SIZE);
+      if (rms < 0.01) return -1; // Señal muy débil (silencio)
+
+      let r1 = 0, r2 = SIZE - 1, thres = 0.2;
+      for (let i = 0; i < SIZE / 2; i++) {
+        if (Math.abs(buf[i]) < thres) { r1 = i; break; }
+      }
+      for (let i = 1; i < SIZE / 2; i++) {
+        if (Math.abs(buf[SIZE - i]) < thres) { r2 = SIZE - i; break; }
+      }
+
+      buf = buf.slice(r1, r2);
+      SIZE = buf.length;
+
+      let c = new Array(SIZE).fill(0);
+      for (let i = 0; i < SIZE; i++) {
+        for (let j = 0; j < SIZE - i; j++) {
+          c[i] = c[i] + buf[j] * buf[j + i];
+        }
+      }
+
+      let d = 0;
+      while (c[d] > c[d + 1]) d++;
+      let maxval = -1, maxpos = -1;
+      for (let i = d; i < SIZE; i++) {
+        if (c[i] > maxval) {
+          maxval = c[i];
+          maxpos = i;
+        }
+      }
+      let T0 = maxpos;
+
+      // Interpolación parabólica para mayor precisión
+      let x1 = c[T0 - 1], x2 = c[T0], x3 = c[T0 + 1];
+      let a = (x1 + x3 - 2 * x2) / 2;
+      let b = (x3 - x1) / 2;
+      if (a) T0 = T0 - b / (2 * a);
+
+      return sampleRate / T0;
+    }
+  </script>
+</body>
+</html>
